@@ -129,30 +129,21 @@ foreach ($f in $familias) {
 }
 
 # --------------------------------------------- 3.5 servico travado do Cowork
-Titulo "4/7  Servico CoworkVMService (resto de instalacao anterior)"
+Titulo "4/7  Servico CoworkVMService"
 
+# CoworkVMService e TIPO 210 (WIN32_PACKAGED_PROCESS): pertence ao pacote MSIX.
+# O Windows nega controle direto dele ate para administradores -- o proprio
+# instalador, rodando elevado, leva "could not open CoworkVMService: Acesso
+# negado". Por isso NAO tentamos sc.exe delete nem mexer no registro aqui:
+# o servico sai junto com o pacote, removido no passo 1. Este passo so confere.
 $svc = Get-Service -Name 'CoworkVMService' -ErrorAction SilentlyContinue
-$regSvc = "HKLM:\SYSTEM\CurrentControlSet\Services\CoworkVMService"
-
-if (-not $svc -and -not (Test-Path $regSvc)) {
-    Write-Host "Servico nao existe -- nada a fazer." -ForegroundColor Green
+if (-not $svc) {
+    Write-Host "Servico nao existe -- saiu junto com o pacote, como esperado." -ForegroundColor Green
 } else {
-    if ($svc) { Write-Host "  encontrado: CoworkVMService (status $($svc.Status))" -ForegroundColor Yellow }
-    else      { Write-Host "  encontrado so no registro (servico orfao)" -ForegroundColor Yellow }
-
-    if (Confirmar "Remover o CoworkVMService? (e o que trava o AddPackage)") {
-        & sc.exe stop   CoworkVMService | Out-Null
-        & sc.exe delete CoworkVMService | Out-Null
-
-        if (Test-Path $regSvc) {
-            Write-Host "  sc.exe nao deu conta; removendo pelo registro..." -ForegroundColor Yellow
-            try   { Remove-Item $regSvc -Recurse -Force -ErrorAction Stop; Write-Host "  removido do registro." -ForegroundColor Green }
-            catch { Write-Host "  falhou: $($_.Exception.Message)" -ForegroundColor Red }
-        } else {
-            Write-Host "  removido." -ForegroundColor Green
-        }
-        $script:precisaReboot = $true
-    }
+    Write-Host "  AINDA existe: CoworkVMService (status $($svc.Status))" -ForegroundColor Red
+    Write-Host "  Isso significa que algum pacote Claude nao foi removido no passo 1." -ForegroundColor Yellow
+    Write-Host "  Reinicie e rode este script de novo antes de tentar instalar." -ForegroundColor Yellow
+    $script:precisaReboot = $true
 }
 
 # ------------------------------------------- 3.6 MSIX baixados que sobraram
