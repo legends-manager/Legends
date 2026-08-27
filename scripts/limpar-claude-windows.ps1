@@ -3,14 +3,19 @@
     Limpa restos quebrados do Claude no Windows antes de reinstalar.
     Alvo: AddPackage falhando com 0x80073CF9 / 0x80073CF6.
 
-    CAUSA CONFIRMADA (log do instalador, ago/2026):
-      1. sobra um pacote Claude registrado que o Windows recusa remover
-         ("Windows rejected data-preserving removal ... 0x80073CFA"), e o
-         instalador cai para "in-place update" -> AddPackage falha; e
-      2. sobra o servico CoworkVMService, que o instalador nao consegue
-         apagar nem elevado ("could not open CoworkVMService: Acesso negado").
-    Os passos 1 e 2 deste script atacam exatamente esses dois restos.
-    REINICIAR depois e obrigatorio: remocao de servico so vale apos reboot.
+    CAUSA RAIZ (AppXDeploymentServer/Operational, ago/2026):
+      erro 0x80070020 -- "Falha ao criar o arquivo
+      \\?\C:\Program Files\WindowsApps\Claude_...\app\resources\cowork-svc.exe"
+      ou seja: SHARING VIOLATION. O servico CoworkVMService esta rodando a
+      partir do proprio cowork-svc.exe que o instalador precisa regravar.
+      Como e servico de pacote, nem o instalador elevado consegue para-lo
+      ("could not open CoworkVMService: Acesso negado"), entao ele tenta
+      remover o pacote antes, o Windows recusa (0x80073CFA), ele cai para
+      "in-place update" sobre o arquivo travado -> AddPackage 0x80073CF9.
+
+    NAO REINICIE ENTRE A LIMPEZA E A INSTALACAO. Os arquivos continuam
+    staged em C:\Program Files\WindowsApps e o Windows RE-REGISTRA o pacote
+    no proximo login, desfazendo tudo. Limpe e instale na mesma sessao.
 
     COMO USAR
       1. Menu Iniciar -> digite "PowerShell" -> botao direito -> "Executar como administrador"
@@ -71,6 +76,13 @@ if ($pacotes.Count -eq 0) {
     $familias = $pacotes.PackageFamilyName | Sort-Object -Unique
 
     if (Confirmar "Remover esses pacotes?") {
+        # o cowork-svc.exe travado e a causa do 0x80070020: derrubar antes
+        $procs = @(Get-Process cowork-svc, claude -ErrorAction SilentlyContinue)
+        if ($procs.Count) {
+            Write-Host "  encerrando $($procs.Count) processo(s) que travam os arquivos..." -ForegroundColor Yellow
+            $procs | Stop-Process -Force -ErrorAction SilentlyContinue
+            Start-Sleep -Seconds 2
+        }
         foreach ($p in $pacotes) {
             Write-Host "  removendo $($p.PackageFullName) ..." -ForegroundColor Yellow
             try   { Remove-AppxPackage -AllUsers -Package $p.PackageFullName -ErrorAction Stop }
@@ -181,9 +193,13 @@ if ($PularReparo) {
 
 # --------------------------------------------------------- 6. proximos passos
 Titulo "Proximos passos"
-Write-Host "1. REINICIE o notebook antes de instalar de novo." -ForegroundColor White
+Write-Host "1. NAO REINICIE AGORA. Instale JA, nesta mesma sessao." -ForegroundColor Yellow
+Write-Host "   O pacote continua staged em C:\Program Files\WindowsApps e o" -ForegroundColor Gray
+Write-Host "   Windows o re-registra no proximo login, desfazendo esta limpeza." -ForegroundColor Gray
 if ($script:precisaReboot) {
-    Write-Host "   >> OBRIGATORIO: um servico foi removido; so vale apos reiniciar." -ForegroundColor Yellow
+    Write-Host "   >> O servico resistiu. Se a instalacao falhar de novo, reinicie em" -ForegroundColor Yellow
+    Write-Host "      MODO DE SEGURANCA (o servico nao sobe, os arquivos ficam livres)," -ForegroundColor Yellow
+    Write-Host "      rode este script la, volte ao modo normal e instale." -ForegroundColor Yellow
 }
 Write-Host "2. Baixe pelo botao preto 'Baixar para Windows' em https://claude.ai/download" -ForegroundColor White
 Write-Host "   (a versao arm64 so serve para notebook com chip Snapdragon)." -ForegroundColor White
