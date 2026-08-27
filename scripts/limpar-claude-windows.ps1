@@ -1,7 +1,16 @@
 <#
     limpar-claude-windows.ps1
     Limpa restos quebrados do Claude no Windows antes de reinstalar.
-    Alvo: erro 0x80073CF6 (falha ao registrar pacote) e desinstalacao "sozinha".
+    Alvo: AddPackage falhando com 0x80073CF9 / 0x80073CF6.
+
+    CAUSA CONFIRMADA (log do instalador, ago/2026):
+      1. sobra um pacote Claude registrado que o Windows recusa remover
+         ("Windows rejected data-preserving removal ... 0x80073CFA"), e o
+         instalador cai para "in-place update" -> AddPackage falha; e
+      2. sobra o servico CoworkVMService, que o instalador nao consegue
+         apagar nem elevado ("could not open CoworkVMService: Acesso negado").
+    Os passos 1 e 2 deste script atacam exatamente esses dois restos.
+    REINICIAR depois e obrigatorio: remocao de servico so vale apos reboot.
 
     COMO USAR
       1. Menu Iniciar -> digite "PowerShell" -> botao direito -> "Executar como administrador"
@@ -48,7 +57,7 @@ try { Start-Transcript -Path $log -Force | Out-Null } catch { }
 Write-Host "Log desta execucao: $log" -ForegroundColor DarkGray
 
 # ------------------------------------------------- 1. inventario dos pacotes
-Titulo "1/6  Procurando pacotes do Claude/Anthropic registrados"
+Titulo "1/7  Procurando pacotes do Claude/Anthropic registrados"
 
 $pacotes = @(Get-AppxPackage -AllUsers | Where-Object {
     $_.Name -match 'Claude|Anthropic' -or $_.Publisher -match 'Anthropic'
@@ -71,7 +80,7 @@ if ($pacotes.Count -eq 0) {
 }
 
 # ------------------------------------- 2. pacotes provisionados (imagem do SO)
-Titulo "2/6  Pacotes provisionados na imagem do Windows"
+Titulo "2/7  Pacotes provisionados na imagem do Windows"
 
 $prov = @(Get-AppxProvisionedPackage -Online | Where-Object {
     $_.DisplayName -match 'Claude|Anthropic'
@@ -91,7 +100,7 @@ if ($prov.Count -eq 0) {
 }
 
 # ------------------------------------------------------- 3. pastas residuais
-Titulo "3/6  Pastas residuais"
+Titulo "3/7  Pastas residuais"
 Write-Host "ATENCAO: NAO apagamos %LOCALAPPDATA%\Packages nem %LOCALAPPDATA%\Temp inteiras." -ForegroundColor DarkGray
 Write-Host "Packages guarda os dados de TODOS os apps de Store. So a subpasta do Claude sai." -ForegroundColor DarkGray
 
@@ -119,15 +128,57 @@ foreach ($f in $familias) {
     Remover-Pasta "$env:LOCALAPPDATA\Packages\$f" "dados do pacote $f"
 }
 
-# ----------------------------------------------------------- 4. cache da Store
-Titulo "4/6  Resetando o cache da Microsoft Store (wsreset)"
+# --------------------------------------------- 3.5 servico travado do Cowork
+Titulo "4/7  Servico CoworkVMService (resto de instalacao anterior)"
+
+$svc = Get-Service -Name 'CoworkVMService' -ErrorAction SilentlyContinue
+$regSvc = "HKLM:\SYSTEM\CurrentControlSet\Services\CoworkVMService"
+
+if (-not $svc -and -not (Test-Path $regSvc)) {
+    Write-Host "Servico nao existe -- nada a fazer." -ForegroundColor Green
+} else {
+    if ($svc) { Write-Host "  encontrado: CoworkVMService (status $($svc.Status))" -ForegroundColor Yellow }
+    else      { Write-Host "  encontrado so no registro (servico orfao)" -ForegroundColor Yellow }
+
+    if (Confirmar "Remover o CoworkVMService? (e o que trava o AddPackage)") {
+        & sc.exe stop   CoworkVMService | Out-Null
+        & sc.exe delete CoworkVMService | Out-Null
+
+        if (Test-Path $regSvc) {
+            Write-Host "  sc.exe nao deu conta; removendo pelo registro..." -ForegroundColor Yellow
+            try   { Remove-Item $regSvc -Recurse -Force -ErrorAction Stop; Write-Host "  removido do registro." -ForegroundColor Green }
+            catch { Write-Host "  falhou: $($_.Exception.Message)" -ForegroundColor Red }
+        } else {
+            Write-Host "  removido." -ForegroundColor Green
+        }
+        $script:precisaReboot = $true
+    }
+}
+
+# ------------------------------------------- 3.6 MSIX baixados que sobraram
+Titulo "5/7  MSIX orfaos no Temp"
+$msix = @(Get-ChildItem "$env:TEMP\Claude-*.msix" -ErrorAction SilentlyContinue) +
+        @(Get-ChildItem "$env:TEMP\claude-*-cwd"  -ErrorAction SilentlyContinue)
+if ($msix.Count -eq 0) {
+    Write-Host "Nada sobrando no Temp." -ForegroundColor Green
+} else {
+    $mb = [math]::Round(($msix | Measure-Object Length -Sum).Sum / 1MB)
+    Write-Host "  $($msix.Count) arquivo(s), $mb MB -- cada tentativa falha deixa um MSIX de ~250 MB" -ForegroundColor Yellow
+    if (Confirmar "Apagar esses restos?") {
+        $msix | Remove-Item -Force -ErrorAction SilentlyContinue
+        Write-Host "  apagados." -ForegroundColor Green
+    }
+}
+
+# ----------------------------------------------------------- 6. cache da Store
+Titulo "6/7  Resetando o cache da Microsoft Store (wsreset)"
 if (Confirmar "Rodar wsreset agora? (abre uma janela que fecha sozinha)") {
     Start-Process -FilePath "wsreset.exe" -Wait
     Write-Host "wsreset concluido." -ForegroundColor Green
 }
 
 # --------------------------------------------------- 5. reparo da imagem do SO
-Titulo "5/6  Reparo do Windows (DISM + SFC)"
+Titulo "7/7  Reparo do Windows (DISM + SFC)"
 if ($PularReparo) {
     Write-Host "Pulado (-PularReparo)." -ForegroundColor DarkGray
 } elseif (Confirmar "Rodar DISM e SFC? Demora 15-40 min e precisa de internet") {
@@ -138,8 +189,11 @@ if ($PularReparo) {
 }
 
 # --------------------------------------------------------- 6. proximos passos
-Titulo "6/6  Proximos passos"
+Titulo "Proximos passos"
 Write-Host "1. REINICIE o notebook antes de instalar de novo." -ForegroundColor White
+if ($script:precisaReboot) {
+    Write-Host "   >> OBRIGATORIO: um servico foi removido; so vale apos reiniciar." -ForegroundColor Yellow
+}
 Write-Host "2. Baixe pelo botao preto 'Baixar para Windows' em https://claude.ai/download" -ForegroundColor White
 Write-Host "   (a versao arm64 so serve para notebook com chip Snapdragon)." -ForegroundColor White
 Write-Host ""
