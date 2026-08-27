@@ -22,6 +22,12 @@
     em vez de confiar so nas familias achadas no passo 1, e toma posse da pasta
     quando o Remove-Item comum e negado.
 
+    QUEM SEGURA O DEPOSITO DE DADOS: chrome-native-host.exe, o native messaging
+    host da extensao de navegador. Ele mora dentro da pasta de dados e o Chrome/
+    Brave o mantem em execucao. Um .exe rodando nao pode ser apagado por ninguem,
+    entao takeown/icacls NAO resolvem -- e preciso encerrar o processo (na pratica,
+    fechar o navegador). Foi o elo que fez a limpeza falhar repetidas vezes.
+
     NAO REINICIE ENTRE A LIMPEZA E A INSTALACAO. Os arquivos continuam
     staged em C:\Program Files\WindowsApps e o Windows RE-REGISTRA o pacote
     no proximo login, desfazendo tudo. Limpe e instale na mesma sessao.
@@ -85,8 +91,11 @@ if ($pacotes.Count -eq 0) {
     $familias = $pacotes.PackageFamilyName | Sort-Object -Unique
 
     if (Confirmar "Remover esses pacotes?") {
-        # o cowork-svc.exe travado e a causa do 0x80070020: derrubar antes
-        $procs = @(Get-Process cowork-svc, claude -ErrorAction SilentlyContinue)
+        # derrubar tudo que trava arquivos do pacote:
+        #   cowork-svc        -> sharing violation 0x80070020
+        #   chrome-native-host-> segura o deposito de dados; e o navegador que o
+        #                        mantem vivo, e .exe em execucao nao se apaga
+        $procs = @(Get-Process cowork-svc, claude, chrome-native-host -ErrorAction SilentlyContinue)
         if ($procs.Count) {
             Write-Host "  encerrando $($procs.Count) processo(s) que travam os arquivos..." -ForegroundColor Yellow
             $procs | Stop-Process -Force -ErrorAction SilentlyContinue
@@ -135,6 +144,24 @@ function Remover-Pasta($caminho, $descricao, $perguntar = $true) {
         try   { Remove-Item -LiteralPath $caminho -Recurse -Force -ErrorAction Stop; Write-Host "  apagada." -ForegroundColor Green }
         catch {
             Write-Host "  falhou: $($_.Exception.Message)" -ForegroundColor Red
+
+            # Antes de mexer em permissao: um .exe EM EXECUCAO nao se apaga, por
+            # mais dono que voce seja. takeown/icacls nao resolvem esse caso.
+            $travando = @(Get-Process -ErrorAction SilentlyContinue |
+                          Where-Object { $_.Path -and $_.Path.StartsWith($caminho, 'OrdinalIgnoreCase') })
+            if ($travando.Count) {
+                Write-Host "  processos segurando arquivos aqui dentro:" -ForegroundColor Yellow
+                $travando | ForEach-Object { Write-Host "    $($_.ProcessName) (PID $($_.Id))" -ForegroundColor Yellow }
+                Write-Host "  encerrando..." -ForegroundColor Yellow
+                $travando | Stop-Process -Force -ErrorAction SilentlyContinue
+                Start-Sleep -Seconds 3
+                try {
+                    Remove-Item -LiteralPath $caminho -Recurse -Force -ErrorAction Stop
+                    Write-Host "  apagada apos encerrar os processos." -ForegroundColor Green
+                    return
+                } catch { Write-Host "  ainda presa: $($_.Exception.Message)" -ForegroundColor Red }
+            }
+
             Write-Host "  tomando posse e tentando de novo..." -ForegroundColor Yellow
             & takeown.exe /F $caminho /R /D S 2>&1 | Out-Null
             & icacls.exe  $caminho /grant "$($env:USERNAME):(F)" /T /C 2>&1 | Out-Null
