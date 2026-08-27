@@ -111,7 +111,7 @@ function Remover-Pasta($caminho, $descricao, $perguntar = $true) {
 Remover-Pasta "$env:LOCALAPPDATA\AnthropicClaude" "instalacao do app (sai na reinstalacao)"
 
 # dados de usuario do app Electron: apaga configuracoes e login
-Remover-Pasta "$env:APPDATA\Claude"          "configuracoes e sessao do app -- vai precisar logar de novo"
+Remover-Pasta "$env:APPDATA\Claude"          "sessao + claude_desktop_config.json (MCP) -- salve uma copia antes se usa MCP"
 Remover-Pasta "$env:APPDATA\Anthropic"       "configuracoes e sessao do app -- vai precisar logar de novo"
 
 # so as subpastas dos pacotes que achamos no passo 1
