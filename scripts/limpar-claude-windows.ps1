@@ -13,6 +13,15 @@
       remover o pacote antes, o Windows recusa (0x80073CFA), ele cai para
       "in-place update" sobre o arquivo travado -> AddPackage 0x80073CF9.
 
+    SEGUNDA CAUSA, a que persiste com 0 pacotes instalados: o deposito de dados
+    em %LOCALAPPDATA%\Packages\Claude_<hash> sobrevive a remocao do pacote. No
+    registro seguinte o Windows tenta apaga-lo, nao consegue, e aborta:
+      "0x80073CF6, Nao foi possivel registrar o pacote.
+       Ocorreu um erro interno com o erro 0x80073D05."
+    Por isso o passo 3 varre %LOCALAPPDATA%\Packages por nome (Claude*/Anthropic*)
+    em vez de confiar so nas familias achadas no passo 1, e toma posse da pasta
+    quando o Remove-Item comum e negado.
+
     NAO REINICIE ENTRE A LIMPEZA E A INSTALACAO. Os arquivos continuam
     staged em C:\Program Files\WindowsApps e o Windows RE-REGISTRA o pacote
     no proximo login, desfazendo tudo. Limpe e instale na mesma sessao.
@@ -124,7 +133,14 @@ function Remover-Pasta($caminho, $descricao, $perguntar = $true) {
     Write-Host "  encontrada: $caminho  -- $descricao" -ForegroundColor Yellow
     if ((-not $perguntar) -or (Confirmar "  apagar essa pasta?")) {
         try   { Remove-Item -LiteralPath $caminho -Recurse -Force -ErrorAction Stop; Write-Host "  apagada." -ForegroundColor Green }
-        catch { Write-Host "  falhou: $($_.Exception.Message)" -ForegroundColor Red }
+        catch {
+            Write-Host "  falhou: $($_.Exception.Message)" -ForegroundColor Red
+            Write-Host "  tomando posse e tentando de novo..." -ForegroundColor Yellow
+            & takeown.exe /F $caminho /R /D S 2>&1 | Out-Null
+            & icacls.exe  $caminho /grant "$($env:USERNAME):(F)" /T /C 2>&1 | Out-Null
+            try   { Remove-Item -LiteralPath $caminho -Recurse -Force -ErrorAction Stop; Write-Host "  apagada apos tomar posse." -ForegroundColor Green }
+            catch { Write-Host "  AINDA falhou: $($_.Exception.Message)" -ForegroundColor Red }
+        }
     }
 }
 
@@ -135,9 +151,14 @@ Remover-Pasta "$env:LOCALAPPDATA\AnthropicClaude" "instalacao do app (sai na rei
 Remover-Pasta "$env:APPDATA\Claude"          "sessao + claude_desktop_config.json (MCP) -- salve uma copia antes se usa MCP"
 Remover-Pasta "$env:APPDATA\Anthropic"       "configuracoes e sessao do app -- vai precisar logar de novo"
 
-# so as subpastas dos pacotes que achamos no passo 1
-foreach ($f in $familias) {
-    Remover-Pasta "$env:LOCALAPPDATA\Packages\$f" "dados do pacote $f"
+# subpastas dos pacotes achados no passo 1 MAIS qualquer Claude*/Anthropic* orfao.
+# Varrer por nome e essencial: o deposito de dados sobrevive a remocao do pacote,
+# e com $familias vazia (0 pacotes instalados) ele nunca seria tocado.
+$alvos = @($familias)
+$alvos += @(Get-ChildItem "$env:LOCALAPPDATA\Packages" -Directory -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -match '^(Claude|Anthropic)' } | Select-Object -ExpandProperty Name)
+foreach ($f in ($alvos | Sort-Object -Unique)) {
+    Remover-Pasta "$env:LOCALAPPDATA\Packages\$f" "deposito de dados do pacote $f"
 }
 
 # --------------------------------------------- 3.5 servico travado do Cowork
